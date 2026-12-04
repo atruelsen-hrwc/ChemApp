@@ -367,3 +367,69 @@ def describe_group(
     subset = cnf[cnf[site_col].isin(list(sites))]
     available = [p for p in parameters if p in subset.columns]
     return subset[available].describe()
+
+def compute_window_stats(
+    cnf_dict: dict[str, pd.DataFrame],
+    sites: Iterable[str],
+    parameters: Optional[Iterable[str]] = None,
+    this_year: Optional[int] = None,
+    years_back: Optional[int] = 4,
+) -> dict[str, dict[str, pd.Series]]:
+    """
+    Compute summary statistics over a specified trailing window or full historical record.
+    
+    years_back:
+        - 0: 1-year window (this_year)
+        - 4: 5-year window (this_year - 4 .. this_year)
+        - None: Entire data record
+    """
+    import datetime as dt
+
+    parameters = list(parameters) if parameters is not None else DEFAULT_PARAMETERS
+    sites = list(sites)
+    this_year = this_year if this_year is not None else dt.date.today().year
+
+    window_stats = {p: {} for p in parameters}
+    for par in parameters:
+        for site in sites:
+            if site not in cnf_dict or par not in cnf_dict[site].columns:
+                continue
+            df = cnf_dict[site]
+            if years_back is None:
+                mask = pd.Series(True, index=df.index)
+            else:
+                year_start = this_year - years_back
+                mask = (df["Year"] >= year_start) & (df["Year"] <= this_year)
+            
+            window_stats[par][site] = df.loc[mask, par].describe()
+            
+    return window_stats
+
+
+def ecoli_window_geomean(
+    cnf_dict: dict[str, pd.DataFrame],
+    sites: Iterable[str],
+    this_year: Optional[int] = None,
+    years_back: Optional[int] = 4,
+    ecoli_col: str = "ecol",
+) -> dict[str, float]:
+    """Compute E. coli geometric mean over a specified trailing window or full record."""
+    import datetime as dt
+
+    this_year = this_year if this_year is not None else dt.date.today().year
+
+    out = {}
+    for site in sites:
+        if site not in cnf_dict or ecoli_col not in cnf_dict[site].columns:
+            continue
+        df = cnf_dict[site]
+        if years_back is None:
+            mask = pd.Series(True, index=df.index)
+        else:
+            year_start = this_year - years_back
+            mask = (df["Year"] >= year_start) & (df["Year"] <= this_year)
+            
+        vals = df.loc[mask, ecoli_col].dropna()
+        vals = vals[vals > 0]
+        out[site] = scipy_stats.gmean(vals) if len(vals) else np.nan
+    return out

@@ -22,7 +22,8 @@ instead of retyped in every plot block.
 
 from __future__ import annotations
 
-from typing import Iterable, Optional
+from contextlib import contextmanager
+from typing import Iterable, Iterator, Optional
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -55,6 +56,56 @@ PARAMETER_LABELS: dict[str, str] = {
 }
 
 LOG_SCALE_PARAMETERS = {"ecol"}
+
+
+# ---------------------------------------------------------------------------
+# Selectable plot styles
+# ---------------------------------------------------------------------------
+# {display label: matplotlib style name}. A value of None means "leave
+# matplotlib's rcParams alone", i.e. the look the app had before style
+# selection was added -- so the existing appearance is always one of the
+# options. Styles not present in the installed matplotlib are filtered out
+# by available_plot_styles() rather than raising.
+DEFAULT_STYLE_LABEL = "Default"
+PLOT_STYLES: dict[str, Optional[str]] = {
+    DEFAULT_STYLE_LABEL: None,
+    "Seaborn - white grid": "seaborn-v0_8-whitegrid",
+    "Seaborn - dark grid": "seaborn-v0_8-darkgrid",
+    "Seaborn - ticks": "seaborn-v0_8-ticks",
+    "ggplot": "ggplot",
+    "Bayesian Methods (bmh)": "bmh",
+    "FiveThirtyEight": "fivethirtyeight",
+    "Colorblind-friendly": "tableau-colorblind10",
+    "Grayscale": "grayscale",
+    "Classic matplotlib": "classic",
+    "Dark background": "dark_background",
+}
+
+
+def available_plot_styles() -> list[str]:
+    """Display labels of the styles usable with the installed matplotlib."""
+    return [
+        label for label, name in PLOT_STYLES.items()
+        if name is None or name in plt.style.available
+    ]
+
+
+@contextmanager
+def plot_style_context(label: str = DEFAULT_STYLE_LABEL) -> Iterator[None]:
+    """
+    Apply a named plot style only for the duration of the `with` block.
+
+    Uses plt.style.context() so rcParams are restored afterward, even if
+    plotting raises -- important in Streamlit, where rcParams are process-
+    global and a style left behind would bleed into every later rerun.
+    Create AND render/save the figure inside the block.
+    """
+    name = PLOT_STYLES.get(label)
+    if name is None or name not in plt.style.available:
+        yield
+        return
+    with plt.style.context(name):
+        yield
 
 
 def _add_limit_lines(ax, par: str, x_values) -> None:
@@ -143,7 +194,7 @@ def plot_site_boxplot_by_year(
     else:
         fig = ax.figure
 
-    if df[par].notna().sum() == 0:
+    if par not in df.columns or df[par].notna().sum() == 0:
         ax.text(
             0.5, 0.5, f"No {PARAMETER_LABELS.get(par, par)} data for {site}",
             ha="center", va="center", transform=ax.transAxes, fontsize=13,
@@ -210,7 +261,7 @@ def plot_site_comparison_boxplot(
             ax.text(0.5, 0.5, f"No data for {site}", ha="center", va="center", transform=ax.transAxes)
             continue
         df = cnf_dict[site]
-        if df[par].notna().sum() == 0:
+        if par not in df.columns or df[par].notna().sum() == 0:
             ax.text(
                 0.5, 0.5, f"No {PARAMETER_LABELS.get(par, par)} data for {site}",
                 ha="center", va="center", transform=ax.transAxes, fontsize=12,
@@ -270,6 +321,15 @@ def plot_multi_site_boxplot(
     data = cnf[cnf[site_col].isin(sites)]
     fig, ax = plt.subplots()
 
+    if par not in data.columns or data[par].notna().sum() == 0:
+        ax.text(
+            0.5, 0.5, f"No {PARAMETER_LABELS.get(par, par)} data for the selected sites",
+            ha="center", va="center", transform=ax.transAxes, fontsize=13,
+        )
+        ax.set_xticks([])
+        ax.set_yticks([])
+        return fig, ax
+
     sns.boxplot(
         data=data, x=site_col, y=par, order=sites, ax=ax,
         showmeans=True,
@@ -305,6 +365,16 @@ def plot_sediment_phosphorus(
     df = cnf_dict[site]
     fig, ax = plt.subplots()
     fig.suptitle(site)
+
+    missing = [c for c in ("TSS", "TP") if c not in df.columns]
+    if missing:
+        ax.text(
+            0.5, 0.5, f"Site '{site}' has no {' / '.join(missing)} data",
+            ha="center", va="center", transform=ax.transAxes, fontsize=12,
+        )
+        ax.set_xticks([])
+        ax.set_yticks([])
+        return fig, ax, None
 
     sns.scatterplot(data=df, x="TSS", y="TP", ax=ax)
 
@@ -346,6 +416,7 @@ def plot_mk_monthly_trend(
     mk_result: dict,
     site_label: Optional[str] = None,
     min_per_month: int = 5,
+    exclude_years: Optional[Iterable[int]] = (2007,),
 ) -> Optional[tuple[plt.Figure, plt.Axes]]:
     """
     Bar chart of monthly (median, or geomean for E. coli) values with
@@ -356,12 +427,26 @@ def plot_mk_monthly_trend(
     mk_result dict (from chemflow.trends.seasonal_mk_by_month) as an
     argument instead of recomputing it internally, and to take an
     explicit site_label instead of reading df['siteid1'].iloc[1].
+
+    FIXED: this used to hardcode `d[date_col].dt.year != 2007`, even
+    though trends.py's docstring says that hardcoded exclusion was
+    turned into a configurable `exclude_years` parameter there. The two
+    copies of the same filter happened to agree by coincidence (both
+    defaulted to excluding 2007), but nothing enforced that -- if
+    seasonal_mk_by_month() were ever called with a different
+    exclude_years, this bar chart would silently keep dropping 2007
+    anyway, showing data inconsistent with the trend line it's
+    annotating. exclude_years is now a parameter here too, defaulting
+    to the same (2007,) so existing behavior is unchanged; callers
+    should pass through whatever exclude_years was used to compute
+    mk_result.
     """
     from scipy import stats as scipy_stats
 
     d = df[[date_col, value_col]].copy()
     d[date_col] = pd.to_datetime(d[date_col])
-    d = d[d[date_col].dt.year != 2007]
+    if exclude_years:
+        d = d[~d[date_col].dt.year.isin(exclude_years)]
     d = d.dropna(subset=[date_col, value_col]).sort_values(date_col)
     d["month"] = d[date_col].dt.month
 
@@ -440,12 +525,24 @@ def plot_corr_heatmap(
     """
     data = df.copy()
     if cols is not None:
-        data = data[list(cols)]
+        available_cols = [c for c in cols if c in data.columns]
+        data = data[available_cols]
 
     data = data.select_dtypes(include=[np.number])
     if drop_constant:
         nunique = data.nunique(dropna=True)
         data = data.loc[:, nunique > 1]
+
+    if data.shape[1] == 0:
+        fig, ax = plt.subplots(figsize=figsize)
+        ax.text(
+            0.5, 0.5, "No usable numeric columns to correlate",
+            ha="center", va="center", transform=ax.transAxes, fontsize=13,
+        )
+        ax.set_xticks([])
+        ax.set_yticks([])
+        empty = pd.DataFrame()
+        return empty, empty, fig, ax
 
     corr = data.corr(method=method)
     present = data.notna().astype(int)

@@ -78,11 +78,34 @@ def split_by_site(df: pd.DataFrame, site_col: str = "siteid1") -> dict[str, pd.D
     generalized to accept any site-id column name (the original
     scripts used 'siteid1' for the CnF database and 'siteid' for the
     separate lab-upload file -- see load_lab_upload_LEGACY below).
+
+    Rows with a missing/blank site id are dropped rather than becoming
+    a phantom NaN-keyed entry. Bug fixed here: `df[site_col].unique()`
+    includes NaN when any row has a blank site id, and `df[df[site_col]
+    == nan]` silently produces an empty-but-present dict entry keyed by
+    a float NaN. Callers that then do `sorted(cnf_dict.keys())` (as the
+    Streamlit app does) would crash with
+    `TypeError: '<' not supported between instances of 'float' and 'str'`
+    the moment any row in the uploaded CSV has a blank siteid1 -- a
+    realistic, easy-to-hit case for hand-maintained field data.
     """
     if site_col not in df.columns:
         raise ValueError(f"Column '{site_col}' not found. Columns present: {list(df.columns)}")
 
-    return {site: df[df[site_col] == site].copy() for site in df[site_col].unique()}
+    valid = df[df[site_col].notna()]
+    return {site: valid[valid[site_col] == site].copy() for site in valid[site_col].unique()}
+
+
+def count_missing_site_ids(df: pd.DataFrame, site_col: str = "siteid1") -> int:
+    """
+    Number of rows with a missing/blank value in `site_col` -- i.e. rows
+    that split_by_site() will silently drop. Callers (the Streamlit app)
+    should surface this to the user rather than let those rows vanish
+    with no indication.
+    """
+    if site_col not in df.columns:
+        return 0
+    return int(df[site_col].isna().sum())
 
 
 # ---------------------------------------------------------------------------

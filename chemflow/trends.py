@@ -23,6 +23,7 @@ import pandas as pd
 import pymannkendall as mk
 from scipy import stats as scipy_stats
 
+
 from .stats import DEFAULT_PARAMETERS
 
 
@@ -76,7 +77,6 @@ def seasonal_mk_by_month(
         "note": f"Months used: {keep_months}",
     }
 
-
 def run_mk_for_all_sites(
     cnf_dict: dict[str, pd.DataFrame],
     sites: Iterable[str],
@@ -84,38 +84,32 @@ def run_mk_for_all_sites(
     date_col: str = "date1",
     min_per_month: int = 5,
     alpha: float = 0.05,
+    exclude_years: Optional[Iterable[int]] = (2007,),
 ) -> dict[str, pd.DataFrame]:
-    """
-    Run seasonal_mk_by_month() for every site x parameter combination.
-
-    Returns
-    -------
-    dict[str, pd.DataFrame]
-        {parameter: DataFrame} where each DataFrame has rows
-        ['trend', 'p', 'tau', 'slope', 'intercept', 'note'] and one
-        column per site.
-    """
     parameters = list(parameters) if parameters is not None else DEFAULT_PARAMETERS
     sites = list(sites)
+    mk_results = {}
 
-    mk_results = {
-        par: pd.DataFrame(index=["trend", "p", "tau", "slope", "intercept", "note"])
-        for par in parameters
-    }
-
-    for site in sites:
-        if site not in cnf_dict:
-            continue
-        for par in parameters:
-            if par not in cnf_dict[site].columns:
-                continue
-            result = seasonal_mk_by_month(
-                cnf_dict[site], date_col=date_col, value_col=par,
-                min_per_month=min_per_month, alpha=alpha,
-            )
-            result_series = pd.Series(result, name=site)
-            mk_results[par] = mk_results[par].merge(
-                result_series.to_frame(), left_index=True, right_index=True
+    for par in parameters:
+        par_dict = {}
+        for site in sites:
+            if site in cnf_dict and par in cnf_dict[site].columns:
+                res = seasonal_mk_by_month(
+                    cnf_dict[site],
+                    date_col=date_col,
+                    value_col=par,
+                    min_per_month=min_per_month,
+                    alpha=alpha,
+                    exclude_years=exclude_years,
+                )
+                par_dict[site] = pd.Series(res)
+        
+        if par_dict:
+            mk_results[par] = pd.DataFrame(par_dict)
+        else:
+            mk_results[par] = pd.DataFrame(
+                index=["trend", "p", "tau", "slope", "intercept", "note"]
             )
 
     return mk_results
+

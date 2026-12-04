@@ -60,6 +60,8 @@ def write_results_excel(
     path_or_buffer,
     par_stats: Optional[dict[str, pd.DataFrame]] = None,
     five_year_stats: Optional[dict[str, dict[str, pd.Series]]] = None,
+    window_stats: Optional[dict[str, dict[str, pd.Series]]] = None,
+    window_label: str = "Window",
     mk_results: Optional[dict[str, pd.DataFrame]] = None,
     grades: Optional[dict[str, pd.DataFrame]] = None,
     extra_sheets: Optional[dict[str, pd.DataFrame]] = None,
@@ -78,8 +80,26 @@ def write_results_excel(
         from different result types don't collide
         (e.g. "ParStats_TP", "MK_TP", "Grade_TP").
     five_year_stats : dict[str, dict[str, pd.Series]], optional
-        Nested {parameter: {site: Series}} -- flattened to one sheet
-        per parameter with sites as columns before writing.
+        Deprecated alias for `window_stats`, kept for backwards
+        compatibility. Nested {parameter: {site: Series}} -- flattened
+        to one sheet per parameter with sites as columns before
+        writing, using the "5yr_" prefix regardless of the actual
+        window used.
+    window_stats : dict[str, dict[str, pd.Series]], optional
+        Nested {parameter: {site: Series}} -- the output of
+        chemflow.stats.compute_window_stats() for whichever time
+        window the app's "Data Window Options" control selected (1
+        year / 5 years / entire record). FIXED: the app previously had
+        no way to export this at all -- only the unwindowed, full-
+        history compute_par_stats() output was written under
+        "ParStats_*", so a workbook downloaded after choosing e.g. a
+        1-Year Window still reported full-history statistics with no
+        indication of the mismatch. Sheets are named
+        "{window_label}_{param}" so the workbook makes clear which
+        window they cover.
+    window_label : str, default "Window"
+        Short label describing `window_stats`'s time window (e.g.
+        "1yr", "5yr", "FullRecord"), used as the sheet-name prefix.
     extra_sheets : dict[str, pd.DataFrame], optional
         Any additional tables to include as-is (sheet name -> DataFrame).
     """
@@ -93,6 +113,12 @@ def write_results_excel(
         for par, site_dict in five_year_stats.items():
             if site_dict:
                 sheets[f"5yr_{par}"] = pd.DataFrame(site_dict)
+
+    if window_stats:
+        safe_label = "".join(c if c.isalnum() else "_" for c in str(window_label)) or "Window"
+        for par, site_dict in window_stats.items():
+            if site_dict:
+                sheets[f"{safe_label}_{par}"] = pd.DataFrame(site_dict)
 
     if mk_results:
         for par, frame in mk_results.items():

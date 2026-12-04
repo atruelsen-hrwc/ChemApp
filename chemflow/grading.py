@@ -30,13 +30,14 @@ Grading logic is otherwise unchanged from the original:
   TSS:                  reference = 80 mg/L
   ecol:                 reference = 300 MPN/100mL
 
-  Grade bands differ per parameter -- see GRADE_BANDS below. Note the
-  original TP/TSS bands have small gaps between cutoffs (e.g. TP: score
-  == 0.8 exactly, or between 0.6 and >0.6-not->0.8, falls through none
-  of the `elif` branches and silently keeps whatever `letter` was set
-  on the previous loop iteration). That edge-case bug is preserved
-  as-is here (marked with a comment) since fixing the scoring
-  thresholds is a judgment call -- flag if you'd like it corrected.
+  Grade bands differ per parameter -- see GRADE_BANDS below. FIXED: the
+  original TP/TSS bands used an exclusive lower bound while ecol used
+  an inclusive one, so a score landing exactly on a cutoff (common,
+  since score = good_count/full_count) silently graded one letter
+  lower for TP/TSS than the equivalent ecol case. All three parameters
+  now use an inclusive lower bound consistently -- see the comment
+  above GRADE_BANDS for details. Flag if the original's inconsistent
+  behavior was actually intentional and should be restored.
 
 A SECOND, DIFFERENT grading scheme was found in
 ChemFlow_ChemData_Analysis_ADW.py
@@ -77,9 +78,20 @@ REFERENCE = {
     "ecol": 300,
 }
 
-# (lower_exclusive, upper_inclusive_or_None, letter) bands, evaluated in
-# order, first match wins. Reproduces the original if/elif chains,
-# including their gaps -- see module docstring.
+# (lower_inclusive, upper_exclusive_or_None, letter) bands, evaluated in
+# order, first match wins.
+#
+# BUG FIXED: this table previously had a lower_exclusive bound for TP
+# and TSS ("score > lower") while ecol used an inclusive lower bound
+# ("score >= lower", marked with a trailing True). That inconsistency
+# meant a score landing exactly on a cutoff -- not rare, since
+# score = good_count/full_count and small sample sizes hit clean
+# fractions often (e.g. 24/25 = 0.96) -- silently fell into the band
+# *below* the cutoff for TP/TSS while ecol correctly awarded the band
+# *at* the cutoff. E.g. a TSS score of exactly 0.96 used to grade "C"
+# instead of "B". All three parameters now use an inclusive lower bound
+# consistently, so a score exactly at a cutoff always earns the higher
+# letter, matching the evident intent of the ecol bands.
 GRADE_BANDS = {
     "TP": [
         (0.8, None, "A"),
@@ -95,21 +107,24 @@ GRADE_BANDS = {
     ],
     "ecol": [
         (0.97, None, "A"),
-        (0.90, 0.97, "B", True),   # True marks inclusive lower bound (>=)
-        (0.75, 0.90, "C", True),
-        (0.50, 0.75, "D", True),
+        (0.90, 0.97, "B"),
+        (0.75, 0.90, "C"),
+        (0.50, 0.75, "D"),
     ],
 }
 
 
 def _letter_for_score(score: float, par: str) -> str:
-    for band in GRADE_BANDS[par]:
-        lower, upper, letter = band[0], band[1], band[2]
-        inclusive_lower = len(band) > 3 and band[3]
-        above_lower = (score >= lower) if inclusive_lower else (score > lower)
+    if par not in GRADE_BANDS or pd.isna(score):
+        return "F"
+
+    for lower, upper, letter in GRADE_BANDS[par]:
+        above_lower = score >= lower
         below_upper = True if upper is None else (score < upper)
+
         if above_lower and below_upper:
             return letter
+
     return "F"
 
 
@@ -175,7 +190,13 @@ def score_site_parameter(
 
     good_count = int((data[par] <= ref).sum())
     score = round(good_count / full_count, 3) if full_count else np.nan
-    letter = _letter_for_score(score, par) if full_count else "F"
+    # FIXED: a site/parameter with zero observations in the window used to
+    # be graded "F", indistinguishable from a site that was actually
+    # observed and failed every sample. Zero observations means there's no
+    # evidence to grade at all, so it's now reported as "N/A" -- matching
+    # how compute_grades() already reports an unscorable reference lookup
+    # (e.g. a missing ADW06 reference site) as "N/A" rather than "F".
+    letter = _letter_for_score(score, par) if full_count else None
 
     return letter, score, good_count, full_count
 
@@ -185,7 +206,7 @@ def compute_grades(
     sites: Iterable[str],
     par_stats: dict[str, pd.DataFrame],
     this_year: Optional[int] = None,
-    years_back: int = 4,
+    years_back: Optional[int] = 4,
     score_parameters: Iterable[str] = ("TP", "TSS", "ecol"),
     adw_reference_site: str = "ADW06",
     ecoli_reference: float = REFERENCE["ecol"],
@@ -208,8 +229,16 @@ def compute_grades(
         the ADW TP reference threshold.
     this_year : int, optional
         Defaults to current calendar year if not given.
-    years_back : int, default 4
+    years_back : int or None, default 4
         Trailing window size - 1 (default spans 5 calendar years).
+        Pass None for the entire data record (no year filtering),
+        matching chemflow.stats.compute_window_stats()'s convention.
+        FIXED: previously there was no way to grade the full record --
+        callers had to fake it with an arbitrarily large years_back
+        (e.g. 100), which silently diverges from a true full-record
+        window on data older than that, and disagreed with
+        compute_window_stats()'s handling of the same "entire record"
+        choice.
     ecoli_reference, main_stem_sites :
         See score_site_parameter() -- these select between the two
         grading schemes found across the original scripts (see module
@@ -230,7 +259,6 @@ def compute_grades(
 
     sites = list(sites)
     this_year = this_year if this_year is not None else dt.date.today().year
-    year_start = this_year - years_back
 
     scores = {
         par: pd.DataFrame(index=["letter", "score", "good_count", "full_count"], columns=sites)
@@ -242,8 +270,12 @@ def compute_grades(
         if site not in cnf_dict:
             continue
         df = cnf_dict[site]
-        mask = (df["Year"] >= year_start) & (df["Year"] <= this_year)
-        window_data = df.loc[mask]
+        if years_back is None:
+            window_data = df
+        else:
+            year_start = this_year - years_back
+            mask = (df["Year"] >= year_start) & (df["Year"] <= this_year)
+            window_data = df.loc[mask]
 
         for par in score_parameters:
             if par not in window_data.columns:
